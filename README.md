@@ -1,21 +1,26 @@
 # Blue Nova Frame — video editor engine
 
-A working non-linear video editor: a multi-track timeline you can trim, retime and
-split in the browser, and a real ffmpeg render pipeline that composites the
-timeline into an MP4.
+A working non-linear video editor: a multi-track timeline you can trim, retime,
+split, slip and slide in the browser, plus a real ffmpeg render pipeline that
+composites transforms, keyframed animation, effects, transitions and mixed audio
+into an MP4.
 
-Nothing is mocked — the preview plays the actual source media, and every export is
-an H.264/AAC file built by ffmpeg from the stored edit.
+Nothing is mocked — the preview plays the actual source media, the timeline is a
+structured edit model, and every export is an H.264/AAC file built by ffmpeg from
+that model.
 
 ```
 frontend/            React + Vite editor (timeline, preview, inspector)
+  engine/            timeline evaluation, keyframes, effects, snapping, audio graph
+  components/        timeline, preview compositor, inspector panels
 backend/app/         FastAPI service
+  engine.py          pure time/keyframe/source/audio evaluation
   media.py           ffprobe inspection, thumbnails, waveform peaks
   render.py          timeline -> ffmpeg filtergraph compiler + job runner
   files.py           HTTP Range streaming (seeking in preview/export)
   models.py          projects, tracks, clips, assets, render jobs
   seed.py            one-time demo media + demo timeline
-backend/tests/       engine tests (upload, edit, split, real render)
+backend/tests/       engine tests (upload, edits, keyframes, real renders)
 ```
 
 ## Engine capabilities
@@ -23,11 +28,25 @@ backend/tests/       engine tests (upload, edit, split, real render)
 | Area | Behaviour |
 | --- | --- |
 | Media | Upload video/audio/image; ffprobe metadata, JPEG thumbnail, 600-bucket waveform peaks |
-| Timeline | Video, text and audio tracks; clips with `start`, `duration`, `in_point`, `speed`, `volume` |
-| Editing | Drag to move, drag edges to trim, split at playhead, retime 0.05×–8×, volume, text styling |
-| Preview | Real playback: the active clip is seeked to `in_point + (playhead - start) × speed`, drift corrected against the timeline clock, audio clips layered, text overlays drawn live |
-| Export | ffmpeg `filter_complex`: per-clip trim/retime/scale/pad → `overlay` at timeline offsets → `drawtext` → audio `atrim`/`atempo`/`adelay`/`amix`/`alimiter`; background job with `-progress` parsing |
+| Timeline | Video, text and audio tracks with visibility, enable, lock, mute, solo, opacity, blend mode, volume and row height |
+| Time | Sequence frame rate, frame-quantized scrubbing, `HH:MM:SS:FF` timecode, in/out playback range |
+| Clips | Timeline start/duration, source in point, speed 0.05×–8×, reverse, volume, pan, fade in/out, enabled/locked |
+| Editing | Move, trim, split, duplicate, delete, ripple delete, slip (Alt+drag), slide (Ctrl+drag), reverse, replace media |
+| Snapping | Clip edges, playhead, markers, in/out points and timeline bounds, with a snap guide |
+| Transform | Position, scale, rotation and opacity per clip, animated by keyframes |
+| Keyframes | Linear/hold interpolation, ease-in/out/in-out, per-property tracks for opacity, position, scale, rotation and volume |
+| Effects | Brightness, contrast, saturation, blur, grayscale, sepia, invert, hue and vignette, ordered and bypassable |
+| Transitions | Cross dissolve, fade, wipe and slide at a clip's leading edge, with easing and transition tails |
+| Compositing | Layered video/text compositing, track opacity, normal plus multiply/screen/overlay/soft-light/hard-light/difference/add/darken/lighten blend modes |
+| Audio | Per-clip and per-track gain, constant-power pan, fades, keyframed volume, mute/solo, sample-rate conversion, limiter |
+| Preview | Real multi-layer playback: every active visual layer is seeked and composited live, with effects, transforms, transitions and audio |
+| Export | ffmpeg `filter_complex`: trim/retime/reverse/fit/scale/rotate → effects → keyframed alpha → overlay/blend → drawtext → audio trim/atempo/fade/pan/delay/amix/alimiter; background job with `-progress` parsing |
+| History | Snapshot-based undo/redo of every edit, restored through the API |
 | Delivery | Range-capable streaming for media and exports, so scrubbing and downloads work |
+
+Keyframes are stored in **clip-relative seconds**; transform positions are
+fractions of the canvas; transitions animate the incoming clip over the layer
+beneath it (the outgoing clip's last frame is held for the transition tail).
 
 Storage is SQLite plus files under `DATA_DIR` (default `/data`): `media/`,
 `thumbs/`, `exports/`.
@@ -72,8 +91,12 @@ polling watchers for bind mounts.
 docker run --rm -v "$PWD/backend:/workspace" -w /workspace nova-backend:dev python -m pytest -q
 ```
 
-Covers upload/probe/waveform, range requests, clip patch and split maths, and a
-full render that is then probed with ffprobe (resolution, audio stream, duration).
+Covers upload/probe/waveform, range requests, clip patch/split maths, keyframe
+interpolation and easing, source mapping with speed/reverse, transform
+evaluation, pan, track/clip property round-trips, duplicate/slip/slide/ripple
+delete, markers and snapshot restore, and full renders with effects, blend modes,
+transitions, keyframed alpha, text and mixed audio (verified with ffprobe), plus
+in/out export ranges.
 
 ## API
 
@@ -81,9 +104,16 @@ full render that is then probed with ffprobe (resolution, audio stream, duration
 GET    /api/health
 GET    /api/projects                 POST /api/projects
 GET    /api/projects/{id}            PATCH /api/projects/{id}
-POST   /api/projects/{id}/tracks     DELETE /api/tracks/{id}
+PUT    /api/projects/{id}/state      restore a timeline snapshot (undo/redo)
+POST   /api/projects/{id}/tracks     PATCH /api/tracks/{id}   DELETE /api/tracks/{id}
 POST   /api/clips                    PATCH /api/clips/{id}   DELETE /api/clips/{id}
 POST   /api/clips/{id}/split         {"at": seconds}
+POST   /api/clips/{id}/duplicate
+POST   /api/clips/{id}/ripple-delete
+POST   /api/clips/{id}/slip          {"delta": seconds}
+POST   /api/clips/{id}/slide         {"delta": seconds}
+POST   /api/clips/{id}/reverse
+POST   /api/projects/{id}/markers    PATCH /api/markers/{id}  DELETE /api/markers/{id}
 POST   /api/projects/{id}/render     GET /api/renders/{id}
 GET    /api/assets                   POST /api/assets (multipart)
 GET    /media/{id}                   GET /media/{id}/thumb   GET /media/{id}/waveform
@@ -92,5 +122,11 @@ GET    /exports/{jobId}.mp4
 
 ## Editor shortcuts
 
-`Space` play/pause · `S` split selected clip at the playhead · `Del` remove clip ·
-`Esc` deselect. Drag media from the library onto a track to place it at that time.
+`Space` play/pause · `S` split at playhead · `D` duplicate · `Del` delete ·
+`Shift+Del` ripple delete · `Alt+drag` slip · `Ctrl/Cmd+drag` slide ·
+`I`/`O` set in/out · `M` marker · `N` snapping · `L` loop range ·
+`←`/`→` step one frame (`Shift` one second) · `V` selection tool · `C` razor ·
+`Ctrl/Cmd+Z` undo · `Ctrl/Cmd+Shift+Z` redo · `Esc` deselect.
+
+Drag media from the library onto a track to place it at that time; drag clip
+edges to trim, drag the body to move, and use the razor tool to cut.

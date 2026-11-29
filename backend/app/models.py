@@ -2,6 +2,7 @@ import uuid
 from datetime import datetime
 
 from sqlalchemy import (
+    Boolean,
     Column,
     DateTime,
     Float,
@@ -13,6 +14,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import relationship
 
 from .db import Base
+from .engine import DEFAULT_TRANSFORM, DEFAULT_TRANSITION
 
 
 def new_id() -> str:
@@ -62,6 +64,9 @@ class Project(Base):
     height = Column(Integer, default=720)
     fps = Column(Float, default=30.0)
     background = Column(String, default="#000000")
+    in_point = Column(Float, default=0.0)
+    out_point = Column(Float, nullable=True)
+    markers = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
@@ -81,6 +86,9 @@ class Project(Base):
             "height": self.height,
             "fps": self.fps,
             "background": self.background,
+            "in_point": round(float(self.in_point or 0.0), 3),
+            "out_point": None if self.out_point is None else round(float(self.out_point), 3),
+            "markers": self.markers or [],
             "tracks": [t.to_dict() for t in self.tracks],
         }
 
@@ -93,6 +101,15 @@ class Track(Base):
     kind = Column(String, nullable=False, default="video")  # video | audio | text
     name = Column(String, nullable=False, default="V1")
     position = Column(Integer, default=1)
+    visible = Column(Boolean, default=True)
+    enabled = Column(Boolean, default=True)
+    locked = Column(Boolean, default=False)
+    muted = Column(Boolean, default=False)
+    solo = Column(Boolean, default=False)
+    opacity = Column(Float, default=1.0)
+    blend_mode = Column(String, default="normal")
+    volume = Column(Float, default=1.0)
+    height = Column(Integer, default=58)
 
     project = relationship("Project", back_populates="tracks")
     clips = relationship(
@@ -108,6 +125,15 @@ class Track(Base):
             "kind": self.kind,
             "name": self.name,
             "position": self.position,
+            "visible": bool(self.visible if self.visible is not None else True),
+            "enabled": bool(self.enabled if self.enabled is not None else True),
+            "locked": bool(self.locked),
+            "muted": bool(self.muted),
+            "solo": bool(self.solo),
+            "opacity": round(float(self.opacity if self.opacity is not None else 1.0), 3),
+            "blend_mode": self.blend_mode or "normal",
+            "volume": round(float(self.volume if self.volume is not None else 1.0), 3),
+            "height": int(self.height or 58),
             "clips": [c.to_dict() for c in self.clips],
         }
 
@@ -124,8 +150,18 @@ class Clip(Base):
     in_point = Column(Float, nullable=False, default=0.0)
     speed = Column(Float, nullable=False, default=1.0)
     volume = Column(Float, nullable=False, default=1.0)
+    pan = Column(Float, default=0.0)
+    fade_in = Column(Float, default=0.0)
+    fade_out = Column(Float, default=0.0)
+    reverse = Column(Boolean, default=False)
+    enabled = Column(Boolean, default=True)
+    locked = Column(Boolean, default=False)
     text = Column(String, nullable=True)
     style = Column(JSON, nullable=True)
+    transform = Column(JSON, nullable=True)
+    effects = Column(JSON, nullable=True)
+    keyframes = Column(JSON, nullable=True)
+    transition = Column(JSON, nullable=True)
 
     track = relationship("Track", back_populates="clips")
     asset = relationship("Asset")
@@ -141,8 +177,18 @@ class Clip(Base):
             "in_point": round(self.in_point, 3),
             "speed": self.speed,
             "volume": self.volume,
+            "pan": round(float(self.pan or 0.0), 3),
+            "fade_in": round(float(self.fade_in or 0.0), 3),
+            "fade_out": round(float(self.fade_out or 0.0), 3),
+            "reverse": bool(self.reverse),
+            "enabled": bool(self.enabled if self.enabled is not None else True),
+            "locked": bool(self.locked),
             "text": self.text,
             "style": self.style or {},
+            "transform": {**DEFAULT_TRANSFORM, **(self.transform or {})},
+            "effects": self.effects or [],
+            "keyframes": self.keyframes or {},
+            "transition": {**DEFAULT_TRANSITION, **(self.transition or {})},
             "name": self.asset.name if self.asset else (self.text or "Text"),
         }
 

@@ -1,122 +1,254 @@
 import { useEffect, useMemo, useRef } from 'react'
-import { activeAudioClips, activeTextClips, formatTimecode, topVideoClip } from '../engine/timeline'
+import { applyMediaAudio, detachMedia, ensureAudioContext } from '../engine/audioGraph'
+import { effectsToCss, vignetteOpacity } from '../engine/effects'
+import {
+  CSS_BLEND,
+  clipSourceTime,
+  clipVolume,
+  hasSolo,
+  layerAlpha,
+  layerClipPath,
+  layerTransform,
+  trackGain,
+} from '../engine/keyframes'
+import {
+  activeMediaAudioClips,
+  formatTimecode,
+  projectRange,
+  visualLayers,
+} from '../engine/timeline'
 
-function AudioLayer({ clip, playhead, playing }) {
+function MediaLayer({ layer, playhead, playing, project, anySolo, index }) {
+  const { clip, track, frozen } = layer
   const ref = useRef(null)
-  const speed = clip.speed || 1
-  const expected = clip.in_point + (playhead - clip.start) * speed
-  const desired = useRef(expected)
-  desired.current = expected
+  const desired = useRef(0)
+  const speed = Math.max(0.05, clip.speed || 1)
+  const sourceTime = clipSourceTime(clip, playhead)
+  desired.current = sourceTime
+  const src = clip.asset_id ? `/media/${clip.asset_id}` : null
 
   useEffect(() => {
     const node = ref.current
-    if (!node) return
-    node.playbackRate = speed
-    node.volume = Math.max(0, Math.min(1, clip.volume ?? 1))
-    try {
-      node.currentTime = Math.max(0, expected)
-    } catch {
-      /* metadata not ready yet */
-    }
-    if (playing) node.play().catch(() => {})
-  }, [clip.id]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => {
-    const node = ref.current
-    if (!node) return
-    if (playing) node.play().catch(() => {})
-    else node.pause()
-  }, [playing, clip.id])
-
-  useEffect(() => {
-    const node = ref.current
-    if (!node || playing) return
-    try {
-      node.currentTime = Math.max(0, expected)
-    } catch {
-      /* ignore */
-    }
-  }, [playhead, playing, clip.id]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  return <audio ref={ref} src={`/media/${clip.asset_id}`} preload="auto" />
-}
-
-export default function PreviewPlayer({ project, tracks, playhead, playing, total, onToggle, onSeek }) {
-  const videoRef = useRef(null)
-  const active = useMemo(() => topVideoClip(tracks, playhead), [tracks, playhead])
-  const videoClip = active && active.kind === 'video' ? active : null
-  const imageClip = active && active.kind === 'image' ? active : null
-  const audioClips = useMemo(() => activeAudioClips(tracks, playhead), [tracks, playhead])
-  const textClips = useMemo(() => activeTextClips(tracks, playhead), [tracks, playhead])
-
-  const activeId = videoClip?.id || null
-  const speed = videoClip?.speed || 1
-  const expected = videoClip ? videoClip.in_point + (playhead - videoClip.start) * speed : 0
-  const desired = useRef(expected)
-  desired.current = expected
-
-  // A new clip became active: load its source and seek to the right frame.
-  useEffect(() => {
-    const node = videoRef.current
-    if (!node) return
-    if (!videoClip) {
-      node.pause()
-      return
-    }
-    const src = `/media/${videoClip.asset_id}`
+    if (!node || !src) return
     if (!node.getAttribute('src') || !node.src.endsWith(src)) node.src = src
     node.playbackRate = speed
-    node.volume = Math.max(0, Math.min(1, videoClip.volume ?? 1))
-    node.muted = (videoClip.volume ?? 1) <= 0
     const seek = () => {
+      try {
+        node.currentTime = Math.max(0, desired.current)
+      } catch {
+        /* metadata not ready */
+      }
+    }
+    if (node.readyState >= 1) seek()
+    else node.addEventListener('loadedmetadata', seek, { once: true })
+  }, [src, speed])
+
+  useEffect(() => {
+    const node = ref.current
+    if (!node) return
+    if (playing && !frozen && !clip.reverse) node.play().catch(() => {})
+    else node.pause()
+  }, [playing, frozen, clip.reverse, src])
+
+  useEffect(() => {
+    const node = ref.current
+    if (!node) return
+    if (!playing || clip.reverse || frozen) {
       try {
         node.currentTime = Math.max(0, desired.current)
       } catch {
         /* ignore */
       }
     }
-    if (node.readyState >= 1) seek()
-    else node.addEventListener('loadedmetadata', seek, { once: true })
-    if (playing) node.play().catch(() => {})
-  }, [activeId]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [playhead, playing, clip.reverse, frozen])
 
-  // Transport state.
   useEffect(() => {
-    const node = videoRef.current
-    if (!node || !videoClip) return
-    if (playing) node.play().catch(() => {})
-    else node.pause()
-  }, [playing, activeId]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Scrubbing while paused.
-  useEffect(() => {
-    const node = videoRef.current
-    if (!node || !videoClip || playing) return
-    try {
-      node.currentTime = Math.max(0, expected)
-    } catch {
-      /* ignore */
-    }
-  }, [playhead, playing, activeId]) // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Correct playback drift against the timeline clock.
-  useEffect(() => {
-    if (!playing || !videoClip) return undefined
+    if (!playing || frozen || clip.reverse) return undefined
     const id = setInterval(() => {
-      const node = videoRef.current
+      const node = ref.current
       if (!node) return
-      if (Math.abs(node.currentTime - desired.current) > 0.3) {
+      if (Math.abs(node.currentTime - desired.current) > 0.25) {
         try {
           node.currentTime = Math.max(0, desired.current)
         } catch {
           /* ignore */
         }
       }
-    }, 200)
+    }, 250)
     return () => clearInterval(id)
-  }, [playing, activeId]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [playing, frozen, clip.reverse])
+
+  const evalTime = frozen ? clip.start + clip.duration - 0.001 : playhead
+  const alpha = layerAlpha(clip, track, evalTime)
+  const transform = layerTransform(clip, track, evalTime)
+  const filter = effectsToCss(clip.effects)
+  const vignette = vignetteOpacity(clip.effects)
+  const clipPath = layerClipPath(clip, evalTime)
+  const blend = CSS_BLEND[track.blend_mode] || 'normal'
+  const opacity = alpha
+
+  if (!src) return null
+
+  return (
+    <div
+      className="preview-layer"
+      style={{
+        opacity,
+        transform,
+        filter,
+        clipPath,
+        mixBlendMode: blend,
+        zIndex: index + 1,
+      }}
+      data-testid={`layer-${clip.id}`}
+    >
+      {clip.kind === 'image' ? (
+        <img className="layer-media" src={src} alt="" draggable={false} />
+      ) : (
+        <video
+          ref={ref}
+          className="layer-media"
+          playsInline
+          muted
+          preload="auto"
+          poster=""
+        />
+      )}
+      {vignette > 0 && (
+        <div className="preview-vignette" style={{ opacity: vignette }} aria-hidden="true" />
+      )}
+    </div>
+  )
+}
+
+function TextLayer({ layer, playhead, project, index }) {
+  const { clip, track, frozen } = layer
+  const style = clip.style || {}
+  const evalTime = frozen ? clip.start + clip.duration - 0.001 : playhead
+  const alpha = layerAlpha(clip, track, evalTime)
+  const transform = layerTransform(clip, track, evalTime)
+  const filter = effectsToCss(clip.effects)
+  const vignette = vignetteOpacity(clip.effects)
+  const clipPath = layerClipPath(clip, evalTime)
+  const blend = CSS_BLEND[track.blend_mode] || 'normal'
+  const size = style.font_size || 64
+
+  return (
+    <div
+      className="preview-layer"
+      style={{
+        opacity: alpha,
+        transform,
+        filter,
+        clipPath,
+        mixBlendMode: blend,
+        zIndex: index + 1,
+      }}
+      data-testid={`layer-${clip.id}`}
+    >
+      <div
+        className="text-overlay"
+        style={{
+          left: `${(style.x ?? 0.5) * 100}%`,
+          top: `${(style.y ?? 0.82) * 100}%`,
+          color: style.color || '#fff',
+          fontSize: `${((size / project.height) * 100).toFixed(3)}cqh`,
+        }}
+      >
+        {clip.text}
+      </div>
+      {vignette > 0 && (
+        <div className="preview-vignette" style={{ opacity: vignette }} aria-hidden="true" />
+      )}
+    </div>
+  )
+}
+
+function AudioLayer({ clip, track, playhead, playing, anySolo }) {
+  const ref = useRef(null)
+  const desired = useRef(0)
+  const speed = Math.max(0.05, clip.speed || 1)
+  const sourceTime = clipSourceTime(clip, playhead)
+  desired.current = sourceTime
+  const src = clip.asset_id ? `/media/${clip.asset_id}` : null
+  const gain = clipVolume(clip, playhead) * trackGain(track, anySolo)
+
+  useEffect(() => {
+    const node = ref.current
+    if (!node || !src) return
+    if (!node.getAttribute('src') || !node.src.endsWith(src)) node.src = src
+    node.playbackRate = speed
+    try {
+      node.currentTime = Math.max(0, desired.current)
+    } catch {
+      /* metadata not ready */
+    }
+  }, [src, speed])
+
+  useEffect(() => {
+    const node = ref.current
+    if (!node) return
+    if (playing && !clip.reverse) {
+      ensureAudioContext()
+      node.play().catch(() => {})
+    } else {
+      node.pause()
+    }
+  }, [playing, clip.reverse, src])
+
+  useEffect(() => {
+    const node = ref.current
+    if (!node) return
+    if (!playing || clip.reverse) {
+      try {
+        node.currentTime = Math.max(0, desired.current)
+      } catch {
+        /* ignore */
+      }
+    }
+  }, [playhead, playing, clip.reverse])
+
+  useEffect(() => {
+    const node = ref.current
+    if (!node) return
+    applyMediaAudio(node, gain, clip.pan || 0)
+  }, [gain, clip.pan, src])
+
+  useEffect(() => {
+    const node = ref.current
+    return () => detachMedia(node)
+  }, [])
+
+  if (!src) return null
+  return <audio ref={ref} preload="auto" />
+}
+
+export default function PreviewPlayer({
+  project,
+  tracks,
+  playhead,
+  playing,
+  total,
+  loop,
+  onToggle,
+  onSeek,
+  onToggleLoop,
+}) {
+  const anySolo = useMemo(() => hasSolo(tracks), [tracks])
+  const layers = useMemo(() => visualLayers(tracks, playhead), [tracks, playhead])
+  const audioClips = useMemo(
+    () => activeMediaAudioClips(tracks, playhead),
+    [tracks, playhead]
+  )
+  const { start, stop } = useMemo(() => projectRange(project, tracks), [project, tracks])
+
+  useEffect(() => {
+    if (playing) ensureAudioContext()
+  }, [playing])
 
   const pct = total > 0 ? Math.min(100, (playhead / total) * 100) : 0
+  const inPct = total > 0 ? Math.min(100, (start / total) * 100) : 0
+  const outPct = total > 0 ? Math.min(100, (stop / total) * 100) : 100
 
   const seekTo = (clientX, element) => {
     const rect = element.getBoundingClientRect()
@@ -146,28 +278,30 @@ export default function PreviewPlayer({ project, tracks, playhead, playing, tota
             '--stage-ar': project.width / project.height,
             background: project.background || '#000',
           }}
+          data-testid="preview-stage"
         >
-          <video ref={videoRef} className="stage-media" playsInline />
-          {imageClip && <img className="stage-media" src={`/media/${imageClip.asset_id}`} alt="" />}
-          {textClips.map((clip) => {
-            const style = clip.style || {}
-            const size = style.font_size || 64
-            return (
-              <div
-                key={clip.id}
-                className="text-overlay"
-                style={{
-                  left: `${(style.x ?? 0.5) * 100}%`,
-                  top: `${(style.y ?? 0.82) * 100}%`,
-                  color: style.color || '#fff',
-                  fontSize: `${((size / project.height) * 100).toFixed(3)}cqh`,
-                }}
-              >
-                {clip.text}
-              </div>
+          {layers.map((layer, index) =>
+            layer.clip.kind === 'text' ? (
+              <TextLayer
+                key={layer.clip.id}
+                layer={layer}
+                playhead={playhead}
+                project={project}
+                index={index}
+              />
+            ) : (
+              <MediaLayer
+                key={layer.clip.id}
+                layer={layer}
+                playhead={playhead}
+                playing={playing}
+                project={project}
+                anySolo={anySolo}
+                index={index}
+              />
             )
-          })}
-          {!active && !textClips.length && <div className="stage-empty">No clip at playhead</div>}
+          )}
+          {!layers.length && <div className="stage-empty">No clip at playhead</div>}
         </div>
       </div>
 
@@ -199,15 +333,40 @@ export default function PreviewPlayer({ project, tracks, playhead, playing, tota
           tabIndex={0}
         >
           <div className="scrub-track">
+            <div className="scrub-range" style={{ left: `${inPct}%`, width: `${Math.max(0, outPct - inPct)}%` }} />
             <div className="scrub-fill" style={{ width: `${pct}%` }} />
             <div className="scrub-head" style={{ left: `${pct}%` }} />
           </div>
         </div>
+        <button
+          className={`transport-btn small ${loop ? 'active' : ''}`}
+          onClick={onToggleLoop}
+          aria-label="Loop playback range"
+          title="Loop the in/out range (L)"
+        >
+          <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">
+            <path
+              d="M7 7h9a3 3 0 0 1 0 6h-1M17 17H8a3 3 0 0 1 0-6h1"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+            />
+            <path d="M9 4 6 7l3 3M15 14l3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
       </div>
 
       <div className="audio-layers">
-        {audioClips.map((clip) => (
-          <AudioLayer key={clip.id} clip={clip} playhead={playhead} playing={playing} />
+        {audioClips.map(({ clip, track }) => (
+          <AudioLayer
+            key={`${clip.id}-${clip.start}`}
+            clip={clip}
+            track={track}
+            playhead={playhead}
+            playing={playing}
+            anySolo={anySolo}
+          />
         ))}
       </div>
     </section>

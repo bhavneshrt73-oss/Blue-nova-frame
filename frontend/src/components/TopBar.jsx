@@ -1,6 +1,16 @@
-export default function TopBar({ project, render, onExport, onRename }) {
+export default function TopBar({
+  project,
+  render,
+  onExport,
+  onRename,
+  onUndo,
+  onRedo,
+  canUndo,
+  canRedo,
+}) {
   const exporting = render && (render.status === 'queued' || render.status === 'running')
   const progress = Math.round((render?.progress || 0) * 100)
+  const ranged = project.out_point != null || (project.in_point || 0) > 0
 
   return (
     <header className="topbar">
@@ -10,6 +20,15 @@ export default function TopBar({ project, render, onExport, onRename }) {
           <strong>Blue Nova Frame</strong>
           <span>timeline engine · ffmpeg</span>
         </div>
+      </div>
+
+      <div className="history-group">
+        <button className="icon-btn" onClick={onUndo} disabled={!canUndo} title="Undo (Ctrl+Z)" aria-label="Undo">
+          ↶
+        </button>
+        <button className="icon-btn" onClick={onRedo} disabled={!canRedo} title="Redo (Ctrl+Shift+Z)" aria-label="Redo">
+          ↷
+        </button>
       </div>
 
       <div className="topbar-mid">
@@ -26,7 +45,13 @@ export default function TopBar({ project, render, onExport, onRename }) {
         <span className="chip">
           {project.width}×{project.height}
         </span>
-        <span className="chip">{Math.round(project.fps)} fps</span>
+        <span className="chip">{project.fps} fps</span>
+        {ranged && (
+          <span className="chip range-chip" title="Playback and export range">
+            range {Number(project.in_point || 0).toFixed(1)}–
+            {project.out_point == null ? 'end' : `${Number(project.out_point).toFixed(1)}s`}
+          </span>
+        )}
       </div>
 
       <div className="topbar-right">

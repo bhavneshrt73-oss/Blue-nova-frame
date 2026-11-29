@@ -92,6 +92,13 @@ def seed_if_empty() -> None:
             width=1280,
             height=720,
             fps=30.0,
+            in_point=0.0,
+            out_point=10.0,
+            markers=[
+                {"id": "m1", "time": 0.5, "label": "Title in", "color": "#8ab4ff"},
+                {"id": "m2", "time": 6.0, "label": "Cut", "color": "#34d399"},
+                {"id": "m3", "time": 9.0, "label": "Outro", "color": "#fbbf24"},
+            ],
         )
         db.add(project)
         db.flush()
@@ -109,6 +116,9 @@ def seed_if_empty() -> None:
                 Clip(
                     id="demo-c1", track_id=v1.id, asset_id=assets["nebula"].id, kind="video",
                     start=0.0, duration=6.0, in_point=0.0, speed=1.0, volume=1.0,
+                    effects=[
+                        {"id": "fx1", "type": "saturation", "enabled": True, "params": {"value": 1.2}},
+                    ],
                 )
             )
         if "bars" in assets:
@@ -116,6 +126,9 @@ def seed_if_empty() -> None:
                 Clip(
                     id="demo-c2", track_id=v1.id, asset_id=assets["bars"].id, kind="video",
                     start=6.0, duration=5.0, in_point=0.5, speed=1.0, volume=1.0,
+                    transition={"type": "dissolve", "duration": 0.8, "easing": "ease-in-out"},
+                    transform={"positionX": 0.0, "positionY": 0.0, "scaleX": 1.0, "scaleY": 1.0,
+                               "rotation": 0.0, "opacity": 1.0},
                 )
             )
         clips.append(
@@ -123,6 +136,13 @@ def seed_if_empty() -> None:
                 id="demo-c3", track_id=t1.id, kind="text", start=0.5, duration=4.0,
                 text="BLUE NOVA FRAME", volume=0.0,
                 style={"font_size": 96, "color": "#8ab4ff", "x": 0.5, "y": 0.5},
+                keyframes={
+                    "opacity": [
+                        {"time": 0.0, "value": 0.0, "interpolation": "linear", "easing": "ease-out"},
+                        {"time": 0.8, "value": 1.0, "interpolation": "linear", "easing": "none"},
+                        {"time": 3.4, "value": 1.0, "interpolation": "hold", "easing": "none"},
+                    ]
+                },
             )
         )
         if "tone" in assets:
@@ -130,6 +150,7 @@ def seed_if_empty() -> None:
                 Clip(
                     id="demo-c4", track_id=a1.id, asset_id=assets["tone"].id, kind="audio",
                     start=0.0, duration=10.0, in_point=0.0, speed=1.0, volume=0.35,
+                    fade_in=1.0, fade_out=2.0, pan=-0.2,
                 )
             )
         db.add_all(clips)

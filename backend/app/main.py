@@ -3,7 +3,7 @@ import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from .db import Base, engine
+from .db import ensure_schema
 from .media import EXPORT_DIR, MEDIA_DIR, THUMB_DIR
 from .routers.assets import media_router, router as assets_router
 from .routers.projects import router as projects_router
@@ -25,7 +25,7 @@ for directory in (MEDIA_DIR, THUMB_DIR, EXPORT_DIR):
 
 @app.on_event("startup")
 def _startup() -> None:
-    Base.metadata.create_all(bind=engine)
+    ensure_schema()
     if os.environ.get("SKIP_SEED") != "1":
         try:
             seed_if_empty()
